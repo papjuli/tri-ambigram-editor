@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Tri-Ambigram Editor</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; background: #f4f4f4; color: #222; }
+  h1 { margin: 0 0 6px; font-size: 22px; }
+  p.intro { margin: 0 0 14px; max-width: 980px; line-height: 1.45; color: #444; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .panel { background: white; padding: 14px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+  .canvas-block { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .canvas-block canvas { display: block; image-rendering: pixelated; cursor: crosshair; border: 1px solid #888; background: white; }
+  .canvas-block .axis-label { font-weight: 600; }
+  .canvas-block .axis-detail { font-size: 12px; color: #555; }
+  button { padding: 7px 14px; border: 1px solid #999; background: #eee; border-radius: 4px; cursor: pointer; font-size: 14px; }
+  button:hover { background: #ddd; }
+  button.primary { background: #2b7dff; color: white; border-color: #2b7dff; }
+  button.primary:hover { background: #1a6bee; }
+  .per-canvas-controls { display: flex; gap: 6px; margin-top: 4px; }
+  .per-canvas-controls button { padding: 4px 10px; font-size: 12px; }
+  #threeContainer { width: 480px; height: 480px; border-radius: 6px; overflow: hidden; }
+  .controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  .status { font-family: ui-monospace, monospace; padding: 6px 10px; background: #fafafa; border: 1px solid #eee; border-radius: 4px; font-size: 13px; }
+  .status.ok { color: #0a7c2c; border-color: #b6e2c1; background: #f0fbf3; }
+  .status.bad { color: #b32020; border-color: #f0c4c4; background: #fdf3f3; }
+  label.size-label, label.toggle { font-size: 14px; }
+  .legend { font-size: 12px; color: #666; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>Tri-Ambigram Editor</h1>
+<p class="intro">
+  Draw a black-and-white silhouette on each of the three canvases. Each canvas is a projection (orthographic shadow) along one of the X / Y / Z axes.
+  <b>Left-click + drag</b> to paint, <b>right-click + drag</b> to erase. The 3D view shows the maximal voxel shape consistent with the three drawings — the intersection of the three extruded silhouettes.
+  Click <b>Check</b> (or just release the mouse) to verify that the three drawings <i>are exactly</i> the projections of that 3D shape; pixels that cannot be realized are highlighted in red.
+</p>
+
+<div class="row">
+  <div class="panel">
+    <div class="row">
+      <div class="canvas-block">
+        <div class="axis-label" style="color:#c0392b">Projection along X</div>
+        <div class="axis-detail">horizontal: Y &nbsp;&middot;&nbsp; vertical: Z (up)</div>
+        <canvas id="canvasA" width="320" height="320"></canvas>
+        <div class="per-canvas-controls">
+          <button data-clear="0">Clear</button>
+          <button data-invert="0">Invert</button>
+        </div>
+      </div>
+      <div class="canvas-block">
+        <div class="axis-label" style="color:#27ae60">Projection along Y</div>
+        <div class="axis-detail">horizontal: X &nbsp;&middot;&nbsp; vertical: Z (up)</div>
+        <canvas id="canvasB" width="320" height="320"></canvas>
+        <div class="per-canvas-controls">
+          <button data-clear="1">Clear</button>
+          <button data-invert="1">Invert</button>
+        </div>
+      </div>
+      <div class="canvas-block">
+        <div class="axis-label" style="color:#2980b9">Projection along Z</div>
+        <div class="axis-detail">horizontal: X &nbsp;&middot;&nbsp; vertical: Y (up)</div>
+        <canvas id="canvasC" width="320" height="320"></canvas>
+        <div class="per-canvas-controls">
+          <button data-clear="2">Clear</button>
+          <button data-invert="2">Invert</button>
+        </div>
+      </div>
+    </div>
+    <div class="controls">
+      <label class="size-label">Grid size:
+        <select id="sizeSelect">
+          <option>8</option>
+          <option selected>16</option>
+          <option>24</option>
+          <option>32</option>
+        </select>
+      </label>
+      <button id="checkBtn" class="primary">Check &amp; render</button>
+      <button id="clearBtn">Clear all</button>
+      <button id="fillBtn">Fill all</button>
+      <button id="presetBtn">Demo: 3-axis cross</button>
+      <span class="status" id="status">Empty</span>
+    </div>
+    <div class="legend">Tip: editing any canvas immediately revalidates and updates the 3D view on mouse-up.</div>
+  </div>
+  <div class="panel">
+    <div id="threeContainer"></div>
+    <div class="controls">
+      <label class="toggle"><input type="checkbox" id="showProj" checked> show projection silhouettes</label>
+      <button id="resetView">Reset view</button>
+    </div>
+    <div class="legend">Drag to orbit, right-drag to pan, scroll to zoom. Axis colors: <span style="color:#c0392b">X</span> / <span style="color:#27ae60">Y</span> / <span style="color:#2980b9">Z</span>.</div>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+let N = 16;
+const CANVAS_PX = 320;
+let grids; // grids[a][row][col] in {0,1,2}: 0 empty, 1 filled, 2 filled-but-bad
+
+const canvases = [
+  document.getElementById('canvasA'),
+  document.getElementById('canvasB'),
+  document.getElementById('canvasC'),
+];
+const ctxs = canvases.map(c => c.getContext('2d'));
+const statusEl = document.getElementById('status');
+
+function makeEmptyGrids() {
+  grids = [0,1,2].map(() =>
+    Array.from({length: N}, () => new Uint8Array(N))
+  );
+}
+
+function drawGrid(a) {
+  const ctx = ctxs[a];
+  const s = CANVAS_PX / N;
+  ctx.clearRect(0, 0, CANVAS_PX, CANVAS_PX);
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const v = grids[a][r][c];
+      if (v === 0) continue;
+      ctx.fillStyle = (v === 2) ? '#e74c3c' : 'black';
+      ctx.fillRect(c*s, r*s, s, s);
+    }
+  }
+  ctx.strokeStyle = '#dcdcdc';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i <= N; i++) {
+    const p = i*s + 0.5;
+    ctx.moveTo(p, 0); ctx.lineTo(p, CANVAS_PX);
+    ctx.moveTo(0, p); ctx.lineTo(CANVAS_PX, p);
+  }
+  ctx.stroke();
+}
+function drawAll() { for (let a=0; a<3; a++) drawGrid(a); }
+
+function clearBadMarks() {
+  for (let a=0; a<3; a++)
+    for (let r=0; r<N; r++)
+      for (let c=0; c<N; c++)
+        if (grids[a][r][c] === 2) grids[a][r][c] = 1;
+}
+
+// --- Drawing interaction --------------------------------------------------
+
+let drawingOn = -1;
+let drawValue = 1;
+function eventToCell(canvas, e) {
+  const rect = canvas.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const y = (e.clientY - rect.top) * (canvas.height / rect.height);
+  const s = CANVAS_PX / N;
+  const c = Math.max(0, Math.min(N-1, Math.floor(x / s)));
+  const r = Math.max(0, Math.min(N-1, Math.floor(y / s)));
+  return { r, c };
+}
+
+canvases.forEach((canvas, a) => {
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('mousedown', e => {
+    e.preventDefault();
+    clearBadMarks();
+    drawValue = (e.button === 2 || e.shiftKey) ? 0 : 1;
+    drawingOn = a;
+    const { r, c } = eventToCell(canvas, e);
+    grids[a][r][c] = drawValue;
+    drawAll();
+  });
+  canvas.addEventListener('mousemove', e => {
+    if (drawingOn !== a) return;
+    const { r, c } = eventToCell(canvas, e);
+    if (grids[a][r][c] !== drawValue) {
+      grids[a][r][c] = drawValue;
+      drawGrid(a);
+    }
+  });
+});
+window.addEventListener('mouseup', () => {
+  if (drawingOn !== -1) {
+    drawingOn = -1;
+    check();
+  }
+});
+
+// --- Projection / intersection logic --------------------------------------
+
+// Voxel (i0, i1, i2) <-> canvas cells (row, col):
+//   canvas A (along X): col = i1, row = N-1-i2
+//   canvas B (along Y): col = i0, row = N-1-i2
+//   canvas C (along Z): col = i0, row = N-1-i1
+
+function projFilled(a, i0, i1, i2) {
+  if (a === 0) return grids[0][N-1-i2][i1] !== 0;
+  if (a === 1) return grids[1][N-1-i2][i0] !== 0;
+  return grids[2][N-1-i1][i0] !== 0;
+}
+
+function check() {
+  clearBadMarks();
+  let totalFilled = 0;
+  for (let a=0; a<3; a++)
+    for (let r=0; r<N; r++)
+      for (let c=0; c<N; c++)
+        if (grids[a][r][c] !== 0) totalFilled++;
+
+  let bad = 0;
+
+  // canvas 0: cell (row,col) -> i1=col, i2=N-1-row, vary i0
+  for (let row=0; row<N; row++) for (let col=0; col<N; col++) {
+    if (grids[0][row][col] === 0) continue;
+    const i1 = col, i2 = N-1-row;
+    let ok = false;
+    for (let i0=0; i0<N; i0++) {
+      if (projFilled(1, i0, i1, i2) && projFilled(2, i0, i1, i2)) { ok = true; break; }
+    }
+    if (!ok) { grids[0][row][col] = 2; bad++; }
+  }
+  // canvas 1: cell -> i0=col, i2=N-1-row, vary i1
+  for (let row=0; row<N; row++) for (let col=0; col<N; col++) {
+    if (grids[1][row][col] === 0) continue;
+    const i0 = col, i2 = N-1-row;
+    let ok = false;
+    for (let i1=0; i1<N; i1++) {
+      if (projFilled(0, i0, i1, i2) && projFilled(2, i0, i1, i2)) { ok = true; break; }
+    }
+    if (!ok) { grids[1][row][col] = 2; bad++; }
+  }
+  // canvas 2: cell -> i0=col, i1=N-1-row, vary i2
+  for (let row=0; row<N; row++) for (let col=0; col<N; col++) {
+    if (grids[2][row][col] === 0) continue;
+    const i0 = col, i1 = N-1-row;
+    let ok = false;
+    for (let i2=0; i2<N; i2++) {
+      if (projFilled(0, i0, i1, i2) && projFilled(1, i0, i1, i2)) { ok = true; break; }
+    }
+    if (!ok) { grids[2][row][col] = 2; bad++; }
+  }
+  drawAll();
+
+  if (totalFilled === 0) {
+    statusEl.textContent = "Empty — draw something on each canvas.";
+    statusEl.className = "status";
+  } else if (bad === 0) {
+    statusEl.textContent = "Consistent: a 3D shape with exactly these projections exists.";
+    statusEl.className = "status ok";
+  } else {
+    statusEl.textContent = `Inconsistent: ${bad} pixel${bad===1?"":"s"} cannot be realized (red).`;
+    statusEl.className = "status bad";
+  }
+  updateThreeScene();
+}
+
+document.querySelectorAll('button[data-clear]').forEach(btn => {
+  btn.onclick = () => {
+    const a = parseInt(btn.dataset.clear);
+    grids[a] = Array.from({length: N}, () => new Uint8Array(N));
+    check();
+  };
+});
+document.querySelectorAll('button[data-invert]').forEach(btn => {
+  btn.onclick = () => {
+    const a = parseInt(btn.dataset.invert);
+    for (let r=0; r<N; r++)
+      for (let c=0; c<N; c++)
+        grids[a][r][c] = (grids[a][r][c] === 0) ? 1 : 0;
+    check();
+  };
+});
+
+document.getElementById('checkBtn').onclick = check;
+document.getElementById('clearBtn').onclick = () => {
+  makeEmptyGrids(); drawAll();
+  statusEl.textContent = "Empty"; statusEl.className = "status";
+  updateThreeScene();
+};
+document.getElementById('fillBtn').onclick = () => {
+  for (let a=0; a<3; a++)
+    for (let r=0; r<N; r++)
+      for (let c=0; c<N; c++) grids[a][r][c] = 1;
+  drawAll(); check();
+};
+document.getElementById('sizeSelect').onchange = e => {
+  N = parseInt(e.target.value);
+  makeEmptyGrids(); drawAll();
+  statusEl.textContent = "Empty"; statusEl.className = "status";
+  initialCamera();
+  updateThreeScene();
+};
+document.getElementById('presetBtn').onclick = () => {
+  applyCrossPreset();
+  drawAll(); check();
+};
+
+// A symmetric "+" silhouette on all three canvases. The 3D intersection is a
+// "3-axis jack": three orthogonal beams sharing the centre voxel — a clean
+// example of a valid tri-ambigram.
+function applyCrossPreset() {
+  makeEmptyGrids();
+  const arm = Math.max(1, Math.floor(N / 6));     // half-thickness of each bar
+  const lo = Math.floor(N/2) - arm;
+  const hi = Math.floor(N/2) + arm;
+  for (let a=0; a<3; a++)
+    for (let r=0; r<N; r++)
+      for (let c=0; c<N; c++)
+        if ((r >= lo && r < hi) || (c >= lo && c < hi))
+          grids[a][r][c] = 1;
+}
+
+// === Three.js =============================================================
+
+const container = document.getElementById('threeContainer');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1f1f24);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+camera.up.set(0, 0, 1);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(480, 480);
+container.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+
+function initialCamera() {
+  camera.position.set(N*1.7, -N*1.9, N*1.6);
+  controls.target.set(N/2, N/2, N/2);
+  controls.update();
+}
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const dir1 = new THREE.DirectionalLight(0xffffff, 0.7);
+dir1.position.set(1.0, 0.7, 1.4);
+scene.add(dir1);
+const dir2 = new THREE.DirectionalLight(0xffffff, 0.35);
+dir2.position.set(-0.6, -1.0, 0.4);
+scene.add(dir2);
+
+let voxelMesh = null;
+const projGroup = new THREE.Group(); scene.add(projGroup);
+const decorGroup = new THREE.Group(); scene.add(decorGroup);
+
+function rebuildDecor() {
+  decorGroup.clear();
+  // Bounding cube
+  const box = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(N, N, N)),
+    new THREE.LineBasicMaterial({ color: 0x666666 })
+  );
+  box.position.set(N/2, N/2, N/2);
+  decorGroup.add(box);
+  // Axes (X red, Y green, Z blue) emerging from origin
+  const len = N + 1.5;
+  const axes = [
+    { dir: [1,0,0], color: 0xc0392b },
+    { dir: [0,1,0], color: 0x27ae60 },
+    { dir: [0,0,1], color: 0x2980b9 },
+  ];
+  for (const a of axes) {
+    const g = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0,0,0),
+      new THREE.Vector3(a.dir[0]*len, a.dir[1]*len, a.dir[2]*len)
+    ]);
+    decorGroup.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color: a.color })));
+  }
+}
+
+function buildSurfaceGeometry() {
+  // Build voxel grid V[i][j][k]
+  const V = new Uint8Array(N*N*N);
+  const idx = (i,j,k) => (i*N + j)*N + k;
+  let count = 0;
+  for (let i=0; i<N; i++)
+    for (let j=0; j<N; j++)
+      for (let k=0; k<N; k++) {
+        const v = projFilled(0,i,j,k) && projFilled(1,i,j,k) && projFilled(2,i,j,k);
+        if (v) { V[idx(i,j,k)] = 1; count++; }
+      }
+
+  if (count === 0) return null;
+
+  const positions = [];
+  const normals = [];
+  const faces = [
+    { n: [ 1, 0, 0], v: [[1,0,0],[1,1,0],[1,1,1],[1,0,1]] },
+    { n: [-1, 0, 0], v: [[0,0,0],[0,0,1],[0,1,1],[0,1,0]] },
+    { n: [ 0, 1, 0], v: [[0,1,0],[0,1,1],[1,1,1],[1,1,0]] },
+    { n: [ 0,-1, 0], v: [[0,0,0],[1,0,0],[1,0,1],[0,0,1]] },
+    { n: [ 0, 0, 1], v: [[0,0,1],[1,0,1],[1,1,1],[0,1,1]] },
+    { n: [ 0, 0,-1], v: [[0,0,0],[0,1,0],[1,1,0],[1,0,0]] },
+  ];
+  for (let i=0; i<N; i++)
+    for (let j=0; j<N; j++)
+      for (let k=0; k<N; k++) {
+        if (!V[idx(i,j,k)]) continue;
+        for (const f of faces) {
+          const ni=i+f.n[0], nj=j+f.n[1], nk=k+f.n[2];
+          const inside = ni>=0 && ni<N && nj>=0 && nj<N && nk>=0 && nk<N && V[idx(ni,nj,nk)];
+          if (inside) continue;
+          const vs = f.v;
+          for (const tri of [[0,1,2],[0,2,3]]) {
+            for (const ix of tri) {
+              positions.push(i + vs[ix][0], j + vs[ix][1], k + vs[ix][2]);
+              normals.push(f.n[0], f.n[1], f.n[2]);
+            }
+          }
+        }
+      }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  return geom;
+}
+
+function buildProjectionPlanes() {
+  const group = new THREE.Group();
+  const colors = [0xc0392b, 0x27ae60, 0x2980b9];
+  // Use a single material per axis; build a merged mesh of unit quads
+  for (let a=0; a<3; a++) {
+    const positions = [];
+    const normals = [];
+    for (let row=0; row<N; row++) for (let col=0; col<N; col++) {
+      if (grids[a][row][col] === 0) continue;
+      // Map cell to world-space quad
+      let p, n;
+      if (a === 0) {
+        const i1 = col, i2 = N-1-row;
+        n = [-1,0,0];
+        const x = -0.02, y0 = i1, y1 = i1+1, z0 = i2, z1 = i2+1;
+        p = [[x,y0,z0],[x,y1,z0],[x,y1,z1],[x,y0,z1]];
+      } else if (a === 1) {
+        const i0 = col, i2 = N-1-row;
+        n = [0,-1,0];
+        const y = -0.02, x0 = i0, x1 = i0+1, z0 = i2, z1 = i2+1;
+        p = [[x0,y,z0],[x0,y,z1],[x1,y,z1],[x1,y,z0]];
+      } else {
+        const i0 = col, i1 = N-1-row;
+        n = [0,0,-1];
+        const z = -0.02, x0 = i0, x1 = i0+1, y0 = i1, y1 = i1+1;
+        p = [[x0,y0,z],[x1,y0,z],[x1,y1,z],[x0,y1,z]];
+      }
+      for (const tri of [[0,1,2],[0,2,3]]) {
+        for (const ix of tri) {
+          positions.push(p[ix][0], p[ix][1], p[ix][2]);
+          normals.push(n[0], n[1], n[2]);
+        }
+      }
+    }
+    if (positions.length === 0) continue;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    const mat = new THREE.MeshBasicMaterial({
+      color: colors[a], transparent: true, opacity: 0.32, side: THREE.DoubleSide
+    });
+    group.add(new THREE.Mesh(geom, mat));
+  }
+  return group;
+}
+
+function updateThreeScene() {
+  if (voxelMesh) {
+    scene.remove(voxelMesh);
+    voxelMesh.geometry.dispose();
+    voxelMesh.material.dispose();
+    voxelMesh = null;
+  }
+  const geom = buildSurfaceGeometry();
+  if (geom) {
+    const mat = new THREE.MeshLambertMaterial({ color: 0xf2c14e });
+    voxelMesh = new THREE.Mesh(geom, mat);
+    scene.add(voxelMesh);
+  }
+  projGroup.clear();
+  if (document.getElementById('showProj').checked) {
+    projGroup.add(buildProjectionPlanes());
+  }
+  rebuildDecor();
+}
+
+document.getElementById('showProj').onchange = updateThreeScene;
+document.getElementById('resetView').onclick = initialCamera;
+
+initialCamera();
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+// init
+makeEmptyGrids();
+drawAll();
+updateThreeScene();
+</script>
+</body>
+</html>
